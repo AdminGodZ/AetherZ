@@ -935,10 +935,9 @@ int Search::negamax(Board& board, int depth, int ply, int alpha, int beta, Move 
         && can_try_null_move(board, depth, ply, alpha, beta)) {
         Board::UndoState undo;
         if (board.make_null_move(undo)) {
-            push_nnue(board, undo);
+            // NNUE keeps both perspectives. A null move changes neither.
             const int reduction = 3 + depth / 3 + std::min((current_static_eval() - beta) / 200, 3);
             const int score = -negamax(board, depth - 1 - reduction, ply + 1, -beta, -beta + 1, {});
-            pop_nnue();
             board.unmake_move(undo);
 
             if (score >= beta) {
@@ -1581,7 +1580,7 @@ void Search::refresh_nnue(const Board& board)
 void Search::push_nnue(const Board& board, const Board::UndoState& undo)
 {
     if (can_use_nnue()) {
-        nnue_.push(board, nnue::dirty_move_from(board, undo));
+        nnue_.push(nnue::dirty_move_from(board, undo));
     }
 }
 

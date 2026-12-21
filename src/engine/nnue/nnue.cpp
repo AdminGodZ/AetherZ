@@ -99,11 +99,12 @@ void NnueEvaluator::refresh(const Board& board)
 
     top_ = 0;
     for (const Color side : {Color::White, Color::Black}) {
-        build(board, side, (*stack_)[0][color_index(side)]);
+        build(board, side, (*stack_)[0].accumulators[color_index(side)]);
+        (*stack_)[0].ready[color_index(side)] = true;
     }
 }
 
-void NnueEvaluator::push(const Board& board, const DirtyMove& dirty)
+void NnueEvaluator::push(const DirtyMove& dirty)
 {
     if (!network_) {
         return;
@@ -115,57 +116,78 @@ void NnueEvaluator::push(const Board& board, const DirtyMove& dirty)
         return;
     }
 
-    const AccumulatorPair& parent = (*stack_)[top_ - 1];
-    AccumulatorPair& child = (*stack_)[top_];
-    for (const Color perspective : {Color::White, Color::Black}) {
-        const int side = color_index(perspective);
-        KingView view;
-        if (network_->bucketed) {
-            view = king_view(perspective, board.king_square(perspective));
-            if (dirty.removed_count && dirty.removed[0].piece == make_piece(perspective, PieceType::King)
-                && view != king_view(perspective, dirty.removed[0].square)) {
-                build(board, perspective, child[side]);
-                continue;
-            }
-        }
+    // A transposition hit or cutoff may skip evaluation entirely.
+    auto& frame = (*stack_)[top_];
+    frame.dirty = dirty;
+    frame.ready = {};
+}
 
-        std::array<const std::int16_t*, 2> adds{};
-        std::array<const std::int16_t*, 2> subs{};
+void NnueEvaluator::materialize(const Board& board, Color perspective) const
+{
+    const int side = color_index(perspective);
+    const auto view = network_->bucketed ? king_view(perspective, board.king_square(perspective)) : KingView{};
+    int base = top_;
+    while (!(*stack_)[base].ready[side]) {
+        const auto& dirty = (*stack_)[base].dirty;
+        if (network_->bucketed && dirty.removed_count && dirty.removed[0].piece == make_piece(perspective, PieceType::King)
+            && view != king_view(perspective, dirty.removed[0].square)) {
+            // Only the current board is available for a full refresh. The
+            // skipped ancestors must stay pending until visited themselves.
+            auto& frame = (*stack_)[top_];
+            build(board, perspective, frame.accumulators[side]);
+            frame.ready[side] = true;
+            return;
+        }
+        --base;
+    }
+    for (int ply = base + 1; ply <= top_; ++ply) {
+        update_ply(ply, perspective, view);
+        (*stack_)[ply].ready[side] = true;
+    }
+}
+
+void NnueEvaluator::update_ply(int ply, Color perspective, KingView view) const
+{
+    const auto& dirty = (*stack_)[ply].dirty;
+    const auto& parent = (*stack_)[ply - 1].accumulators;
+    auto& child = (*stack_)[ply].accumulators;
+    const int side = color_index(perspective);
+    std::array<const std::int16_t*, 2> adds{};
+    std::array<const std::int16_t*, 2> subs{};
+    for (int index = 0; index < dirty.added_count; ++index) {
+        const auto [piece, square] = dirty.added[index];
+        adds[index] = network_->feature_weights[view.index(perspective, piece, square)].values.data();
+    }
+    for (int index = 0; index < dirty.removed_count; ++index) {
+        const auto [piece, square] = dirty.removed[index];
+        subs[index] = network_->feature_weights[view.index(perspective, piece, square)].values.data();
+    }
+
+    std::int16_t* out = child[side].values.data();
+    const std::int16_t* in = parent[side].values.data();
+    switch (dirty.added_count * 4 + dirty.removed_count) {
+    case 0:
+        update<0, 0>(out, in, adds, subs);
+        break;
+    case 1 * 4 + 1:
+        update<1, 1>(out, in, adds, subs);
+        break;
+    case 1 * 4 + 2:
+        update<1, 2>(out, in, adds, subs);
+        break;
+    case 2 * 4 + 2:
+        update<2, 2>(out, in, adds, subs);
+        break;
+    default:
+        // Not produced by dirty_move_from, but cheap to support.
+        child[side] = parent[side];
         for (int index = 0; index < dirty.added_count; ++index) {
-            const auto [piece, square] = dirty.added[index];
-            adds[index] = network_->feature_weights[view.index(perspective, piece, square)].values.data();
+            apply_feature<1>(child[side], adds[index]);
         }
         for (int index = 0; index < dirty.removed_count; ++index) {
-            const auto [piece, square] = dirty.removed[index];
-            subs[index] = network_->feature_weights[view.index(perspective, piece, square)].values.data();
+            apply_feature<-1>(child[side], subs[index]);
         }
-
-        std::int16_t* out = child[side].values.data();
-        const std::int16_t* in = parent[side].values.data();
-        switch (dirty.added_count * 4 + dirty.removed_count) {
-        case 0:
-            update<0, 0>(out, in, adds, subs);
-            break;
-        case 1 * 4 + 1:
-            update<1, 1>(out, in, adds, subs);
-            break;
-        case 1 * 4 + 2:
-            update<1, 2>(out, in, adds, subs);
-            break;
-        case 2 * 4 + 2:
-            update<2, 2>(out, in, adds, subs);
-            break;
-        default:
-            // Not produced by dirty_move_from, but cheap to support.
-            child[side] = parent[side];
-            for (int index = 0; index < dirty.added_count; ++index) {
-                apply_feature<1>(child[side], adds[index]);
-            }
-            for (int index = 0; index < dirty.removed_count; ++index) {
-                apply_feature<-1>(child[side], subs[index]);
-            }
-            break;
-        }
+        break;
     }
 }
 
@@ -185,7 +207,12 @@ int NnueEvaluator::evaluate(const Board& board) const
         return evaluate_from_scratch(board);
     }
 
-    return evaluate(board, (*stack_)[top_]);
+    for (const Color side : {Color::White, Color::Black}) {
+        if (!(*stack_)[top_].ready[color_index(side)]) {
+            materialize(board, side);
+        }
+    }
+    return evaluate(board, (*stack_)[top_].accumulators);
 }
 
 int NnueEvaluator::evaluate_from_scratch(const Board& board) const

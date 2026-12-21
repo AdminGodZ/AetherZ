@@ -999,10 +999,14 @@ void test_nnue_incremental_updates_match_refresh(bool bucketed)
                     captures += undo.captured != aetherz::Piece::None;
                 }
 
-                evaluator.push(board, aetherz::nnue::dirty_move_from(board, undo));
+                evaluator.push(aetherz::nnue::dirty_move_from(board, undo));
                 undos.push_back(undo);
-                evals.push_back(evaluator.evaluate(board));
-                require(evals.back() == evaluator.evaluate_from_scratch(board), "incremental update matches a refresh");
+                evals.push_back(evaluator.evaluate_from_scratch(board));
+                // Skip whole sequences on descent, then visit every position
+                // on the way back up, including pending king-view changes.
+                if (game == 0 || (game == 1 && ply % 5 == 0) || (game == 2 && ply % 11 == 0)) {
+                    require(evals.back() == evaluator.evaluate(board), "incremental update matches a refresh");
+                }
             }
 
             while (!undos.empty()) {
@@ -1030,7 +1034,7 @@ void test_nnue_incremental_updates_match_refresh(bool bucketed)
     for (int ply = 0; ply < aetherz::nnue::accumulator_stack_size + 10; ++ply) {
         aetherz::Board::UndoState undo;
         require(board.make_null_move(undo), "null move can be made");
-        evaluator.push(board, aetherz::nnue::DirtyMove{});
+        evaluator.push(aetherz::nnue::DirtyMove{});
         undos.push_back(undo);
         require(evaluator.evaluate(board) == evaluator.evaluate_from_scratch(board), "deep line evaluates correctly");
     }

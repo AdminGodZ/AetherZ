@@ -49,11 +49,17 @@ struct KingView {
 
 [[nodiscard]] constexpr KingView king_view(Color perspective, int square)
 {
-    const int flip = file_of(square) >= 4 ? 7 : 0;
-    const int relative = square ^ flip ^ (perspective == Color::White ? 0 : 56);
-    constexpr std::array back_rank{0, 0, 1, 2};
-    const int bucket = rank_of(relative) == 0 ? back_rank[file_of(relative)] : rank_of(relative) == 1 ? 3 : 4;
-    return {.offset = bucket * input_size, .flip = flip};
+    static constexpr auto views = [] {
+        std::array<KingView, 64> result{};
+        constexpr std::array back_rank{0, 0, 1, 2};
+        for (int sq = 0; sq < 64; ++sq) {
+            const int flip = file_of(sq) >= 4 ? 7 : 0;
+            const int bucket = sq < 8 ? back_rank[sq ^ flip] : sq < 16 ? 3 : 4;
+            result[sq] = {.offset = bucket * input_size, .flip = flip};
+        }
+        return result;
+    }();
+    return is_valid_square(square) ? views[square ^ (perspective == Color::White ? 0 : 56)] : KingView{};
 }
 
 // Bullet's MaterialCount<8> groups the non-king pieces four at a time.
