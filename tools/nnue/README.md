@@ -93,7 +93,7 @@ and a shuffled file of 100M recent positions, this runs about four passes.
 
 ```sh
 cargo run --release -- recent.bf --bucketed --checkpoint checkpoints/k5-40 \
-    --net-id k5ft --superbatches 16 --batches-per-superbatch 1552 \
+    --net-id k5ft --superbatches 16 --batches-per-superbatch 1552 --threads 8 \
     --start-lr 0.0002 --final-lr 0.000004 --wdl 0.15 --save-rate 8
 ```
 
@@ -152,8 +152,9 @@ superbatches.
 | `networks/aetherz-v1-w30.bin` | 39.1M positions, 430k classical self-play games at 5000 nodes (seed 1) | 40 superbatches x 610 batches x 16384, WDL 0.3, cosine LR 0.001 -> 8.1e-6 | +330 Elo [255, 443] vs classical, 100 games at 8+0.08 (WDL 0.75: +118) |
 | `networks/aetherz-v2c2-w30.bin` | 70.9M positions: the v1 data plus 31.8M from 340k games played by v1-w30 at 5000 nodes (seed 2) | 40 x 1106 x 16384, WDL 0.3, cosine LR 0.001 -> 8.1e-6 | +100 Elo [63, 139] vs v1-w30, SPRT [0, 10] passed after 232 games at 8+0.08 (WDL 0.5: +66) |
 | `networks/aetherz-v4-k5.bin` | 204,391,756 positions from the first six shuffled self-play batches | Five mirrored king buckets, eight material outputs, 40 × 3119 × 16384, WDL 0.20, cosine LR 0.001 → 8.1e-6 | +38 Elo [17, 59] vs v3c5, SPRT [0, 10] passed after 688 games at 2+0.02 |
+| `networks/aetherz-v4-k5ft.bin` | K5 fine-tuned on batches 04–06 | 16 × 1552 × 16384, WDL 0.15, cosine LR 0.0002 → 4e-6 | +24 Elo [8, 40] vs K5, SPRT [0, 10] passed after 1,106 games at 2+0.02 |
 
-Reproduce the v4 training schedule using the six-batch interleave.
+Reproduce the base K5 training schedule using the six-batch interleave.
 
 ```sh
 tools/nnue/trainer/target/release/aetherz-trainer ~/nnue-data/train-6.bf \
@@ -166,7 +167,20 @@ The v3c5 opponent is available on the `nnue/net-v3c5-file` branch.
 Both engines used the same executable with different `EvalFile` settings,
 one thread each, 5 ms move overhead and no tablebases. The runner used
 seed 212603, 600 opening pairs and concurrency 18. The first 344 completed
-pairs gave v4 288 wins, 213 losses and 187 draws.
+pairs gave K5 288 wins, 213 losses and 187 draws.
+
+For K5ft, interleave the shuffled fourth, fifth and sixth batches into
+`recent.bf` (101,735,932 positions) and run the fine-tuning command above
+with the paths adjusted to the K5 checkpoint and data. This continues
+training for another 406,847,488 samples.
+
+K5ft played K5 under the same clock and engine options. At the initial
+500-pair limit (seed 212606), the log-likelihood ratio was 2.30. The test
+continued on fresh openings (seed 212608), keeping all previous results
+and the same thresholds. It crossed 2.94 at pair 553 with 392 wins,
+316 losses and 398 draws. The remaining 447 pairs of the fixed extension
+were outside the decision and scored 314 wins, 272 losses and 308 draws
+for K5ft. These are engine self-play estimates.
 
 ## Using a network
 
@@ -180,13 +194,12 @@ contiguous), then `l1b` (scaled by QA × QB). Load either file directly.
 setoption name EvalFile value checkpoints/simple-40/quantised.bin
 ```
 
-The engine is built with a network inside the executable: by default
-`networks/aetherz-v4-k5.bin`, or the one given with
-`-DAETHERZ_EVALFILE=path/to/quantised.bin` (empty for none). It loads it at
-start-up (`EvalFile` defaults to `<embedded>`, and `bench` uses it, so the
-bench node count differs from builds without a network); setting `EvalFile`
-to a file still replaces it, and `setoption name EvalFile value <embedded>`
-switches back.
+New builds embed `networks/aetherz-v4-k5ft.bin` by default. Configure
+with `-DAETHERZ_EVALFILE=path/to/quantised.bin` to embed another network,
+or leave the value empty to build without one. The engine and `bench`
+use the embedded network at startup. Set `EvalFile` to another file to
+replace it in a UCI session. Use `setoption name EvalFile value <embedded>`
+to switch back.
 
 The engine answers `info string loaded NNUE <path>`, or
 `info string failed to load NNUE: <reason>` if the file does not have the

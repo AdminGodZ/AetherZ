@@ -15,7 +15,7 @@ option(AETHERZ_NATIVE "Optimize for the host CPU" ON)
 option(AETHERZ_LTO "Enable link-time optimization" ON)
 # The network the engine plays with unless EvalFile says otherwise. Configure
 # with -DAETHERZ_EVALFILE= for an engine that uses the classical evaluation.
-set(AETHERZ_EVALFILE "${CMAKE_CURRENT_SOURCE_DIR}/networks/aetherz-v4-k5.bin" CACHE FILEPATH
+set(AETHERZ_EVALFILE "${CMAKE_CURRENT_SOURCE_DIR}/networks/aetherz-v4-k5ft.bin" CACHE FILEPATH
     "Bullet quantised.bin to build into the engine as its default network")
 # Plain and bucketed networks share a hidden width fixed at compile time.
 # An empty value selects the built-in network's width, or 256 without one.
