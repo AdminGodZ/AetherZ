@@ -2,7 +2,7 @@
 //! configurable hidden size (256 by default) and command-line options.
 //!
 //! The architecture and quantisation must match `src/engine/nnue/network.hpp`:
-//! inputs `Chess768`, `(768 -> N)x2 -> 1`, SCReLU, side to move's accumulator
+//! plain or mirrored king inputs, SCReLU, side to move's accumulator
 //! first, `QA = 255`, `QB = 64`, `SCALE = 400`. Each checkpoint directory
 //! `<output-dir>/<net-id>-<superbatch>/` contains `quantised.bin`, which the
 //! engine loads with `setoption name EvalFile value <path>`.

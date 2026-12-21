@@ -45,7 +45,7 @@ Then load `build/aetherz` into any UCI GUI: Cute Chess, En Croissant, Arena or B
     <th align="left" width="33%">Endgames</th>
   </tr>
   <tr valign="top">
-    <td>A <code>(768&nbsp;→&nbsp;256)×2&nbsp;→&nbsp;1</code> NNUE, trained only on AetherZ's own self-play games and built into the binary.</td>
+    <td>A 256-neuron NNUE trained on 204 million AetherZ self-play positions. It uses each king’s location to select inputs and the remaining material to select one of eight outputs.</td>
     <td>Alpha-beta with aspiration windows, null-move pruning, late-move reductions, ProbCut, singular extensions and multithreading (Lazy SMP).</td>
     <td>Syzygy tablebases through Fathom: tablebase-perfect root moves and win/draw/loss probes inside the search.</td>
   </tr>
