@@ -668,8 +668,12 @@ std::uint64_t next_random(std::uint64_t& state)
 // followed by `padding` bytes, which Bullet fills with "bullet".
 void write_network(const std::string& path, const std::vector<std::int16_t>& values, std::size_t padding = 0)
 {
-    require(values.size() == aetherz::nnue::network_value_count, "test network has the expected number of values");
     std::ofstream output{path, std::ios::binary};
+    if (values.size() == aetherz::nnue::bucketed_value_count) {
+        output << aetherz::nnue::bucketed_header;
+    } else {
+        require(values.size() == aetherz::nnue::network_value_count, "test network has the expected number of values");
+    }
     for (const std::int16_t value : values) {
         const auto bits = static_cast<std::uint16_t>(value);
         output.put(static_cast<char>(bits & 0xFF));
@@ -683,9 +687,9 @@ void write_network(const std::string& path, const std::vector<std::int16_t>& val
 
 // A deterministic pseudo-random network with weights in [-64, 63], about the
 // size of a trained network's.
-std::string write_random_network(std::string_view name, std::size_t padding = 0)
+std::string write_random_network(std::string_view name, std::size_t padding = 0, bool bucketed = false)
 {
-    std::vector<std::int16_t> values(aetherz::nnue::network_value_count);
+    std::vector<std::int16_t> values(bucketed ? aetherz::nnue::bucketed_value_count : aetherz::nnue::network_value_count);
     std::uint64_t state = 0x5EED;
     for (std::int16_t& value : values) {
         value = static_cast<std::int16_t>(static_cast<int>(next_random(state) % 128) - 64);
@@ -773,7 +777,7 @@ constexpr std::string_view kiwipete_fen = "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2
 void test_nnue_loads_bullet_sized_files()
 {
     const std::size_t size = aetherz::nnue::network_file_size;
-    require(size == 2 * (768 * 256 + 256 + 2 * 256 + 1), "network file size matches the architecture");
+    require(size == 2 * (771 * aetherz::nnue::hidden_size + 1), "network file size matches the architecture");
 
     aetherz::nnue::NnueEvaluator evaluator;
     std::string error;
@@ -903,9 +907,45 @@ void test_nnue_matches_hand_computed_evaluation()
     require(evaluator.evaluate(black) == -63, "large output weight evaluates Black to move exactly");
 }
 
-void test_nnue_incremental_updates_match_refresh()
+void test_bucketed_nnue()
 {
-    const std::string path = write_random_network("aetherz_random_incremental.nnue");
+    using namespace aetherz::nnue;
+    // On e1 and e8 both kings use mirrored bucket 2. The white queen
+    // on d1 appears on e1 for White and e8 for Black.
+    std::vector<std::int16_t> values(bucketed_value_count);
+    values[feature_weight_offset(2 * 768 + 4 * 64 + 4, 0)] = qa;
+    values[feature_weight_offset(2 * 768 + 384 + 4 * 64 + 60, 1)] = qa;
+    constexpr int weights = (5 * 768 + 1) * hidden_size;
+    constexpr int biases = weights + 8 * 2 * hidden_size;
+    values[weights + 7 * 2 * hidden_size] = 32;
+    values[weights + 7 * 2 * hidden_size + hidden_size + 1] = -16;
+    values[biases + 7] = qa * 8;
+    values[biases] = -qa * 8;
+
+    const auto path = temp_path("aetherz_bucketed.nnue");
+    write_network(path, values, (64 - bucketed_file_size % 64) % 64);
+    NnueEvaluator evaluator;
+    require(evaluator.load(path), "padded AZNNUE01 network loads");
+    const auto start = aetherz::Board::startpos();
+    require(evaluator.evaluate_from_scratch(start) == 150, "mirrored inputs and the eighth output give +150");
+    const auto ending = *aetherz::Board::from_fen("4k3/8/8/8/8/8/8/3QK3 w - - 0 1");
+    require(evaluator.evaluate_from_scratch(ending) == -50, "the first output uses its own weights and bias");
+    for (int pieces = 2; pieces <= 32; ++pieces) {
+        require(material_bucket((1ULL << pieces) - 1) == (pieces - 2) / 4, "Bullet material bucket boundary");
+    }
+    std::ifstream input{path, std::ios::binary};
+    std::vector<unsigned char> bytes{std::istreambuf_iterator<char>{input}, std::istreambuf_iterator<char>{}};
+    require(parse_network(bytes, "bucketed") != nullptr, "bucketed network loads from memory");
+    bytes[7] = '2';
+    require(!parse_network(bytes, "unknown"), "unknown bucketed layout is rejected");
+    bytes[7] = '1';
+    bytes.resize(bucketed_file_size - 1);
+    require(!parse_network(bytes, "truncated"), "truncated bucketed network is rejected");
+}
+
+void test_nnue_incremental_updates_match_refresh(bool bucketed)
+{
+    const std::string path = write_random_network("aetherz_random_incremental.nnue", 0, bucketed);
     aetherz::nnue::NnueEvaluator evaluator;
     require(evaluator.load(path), "random network loads");
 
@@ -959,7 +999,7 @@ void test_nnue_incremental_updates_match_refresh()
                     captures += undo.captured != aetherz::Piece::None;
                 }
 
-                evaluator.push(aetherz::nnue::dirty_move_from(board, undo));
+                evaluator.push(board, aetherz::nnue::dirty_move_from(board, undo));
                 undos.push_back(undo);
                 evals.push_back(evaluator.evaluate(board));
                 require(evals.back() == evaluator.evaluate_from_scratch(board), "incremental update matches a refresh");
@@ -990,7 +1030,7 @@ void test_nnue_incremental_updates_match_refresh()
     for (int ply = 0; ply < aetherz::nnue::accumulator_stack_size + 10; ++ply) {
         aetherz::Board::UndoState undo;
         require(board.make_null_move(undo), "null move can be made");
-        evaluator.push(aetherz::nnue::DirtyMove{});
+        evaluator.push(board, aetherz::nnue::DirtyMove{});
         undos.push_back(undo);
         require(evaluator.evaluate(board) == evaluator.evaluate_from_scratch(board), "deep line evaluates correctly");
     }
@@ -1002,9 +1042,9 @@ void test_nnue_incremental_updates_match_refresh()
     require(evaluator.evaluate(board) == root, "deep line unwinds to the root evaluation");
 }
 
-void test_nnue_evaluation_is_colour_symmetric()
+void test_nnue_evaluation_is_colour_symmetric(bool bucketed)
 {
-    const std::string path = write_random_network("aetherz_random_symmetry.nnue");
+    const std::string path = write_random_network("aetherz_random_symmetry.nnue", 0, bucketed);
     aetherz::nnue::NnueEvaluator evaluator;
     require(evaluator.load(path), "random network loads");
 
@@ -1574,8 +1614,11 @@ int main()
     test_nnue_loads_bullet_sized_files();
     test_nnue_parses_networks_from_memory();
     test_nnue_matches_hand_computed_evaluation();
-    test_nnue_incremental_updates_match_refresh();
-    test_nnue_evaluation_is_colour_symmetric();
+    test_bucketed_nnue();
+    for (bool bucketed : {false, true}) {
+        test_nnue_incremental_updates_match_refresh(bucketed);
+        test_nnue_evaluation_is_colour_symmetric(bucketed);
+    }
     test_search_with_nnue_returns_legal_moves();
     test_uci_accepts_nnue_options();
     test_uci_infinite_search_waits_for_stop();

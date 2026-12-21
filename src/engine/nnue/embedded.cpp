@@ -11,7 +11,8 @@ alignas(64) constexpr unsigned char network_bytes[] = {
 };
 
 static_assert(
-    sizeof(network_bytes) >= network_file_size && sizeof(network_bytes) - network_file_size <= max_file_padding,
+    (sizeof(network_bytes) >= network_file_size && sizeof(network_bytes) - network_file_size <= max_file_padding)
+        || (sizeof(network_bytes) >= bucketed_file_size && sizeof(network_bytes) - bucketed_file_size <= max_file_padding),
     "AETHERZ_EVALFILE does not have the size of this network architecture");
 
 } // namespace
