@@ -7,7 +7,7 @@
 //! `<output-dir>/<net-id>-<superbatch>/` contains `quantised.bin`, which the
 //! engine loads with `setoption name EvalFile value <path>`.
 
-use std::{env, process};
+use std::{env, fs, path::Path, process};
 
 use bullet::{
     game::{
@@ -39,6 +39,7 @@ Trains AetherZ's NNUE network on BulletFormat data
 
 Options (defaults are those of bullet's `simple` example):
   --data <FILE>                  Training data (repeatable; positional arguments work too)
+  --checkpoint <DIR>             Restore weights and AdamW state before training
   --output-dir <DIR>             Checkpoint directory                    [checkpoints]
   --net-id <ID>                  Network name; checkpoints are <ID>-<N>  [simple]
   --hidden-size <N>              Hidden layer size; the engine must be
@@ -61,6 +62,7 @@ Options (defaults are those of bullet's `simple` example):
 
 struct Args {
     data: Vec<String>,
+    checkpoint: Option<String>,
     output_dir: String,
     net_id: String,
     hidden_size: usize,
@@ -90,6 +92,7 @@ fn parse<T: std::str::FromStr>(flag: &str, value: Option<String>) -> T {
 fn parse_args() -> Args {
     let mut args = Args {
         data: Vec::new(),
+        checkpoint: None,
         output_dir: "checkpoints".to_string(),
         net_id: "simple".to_string(),
         hidden_size: 256,
@@ -120,6 +123,7 @@ fn parse_args() -> Args {
                 process::exit(0);
             }
             "--data" => args.data.push(parse(&flag, value())),
+            "--checkpoint" => args.checkpoint = Some(parse(&flag, value())),
             "--output-dir" => args.output_dir = parse(&flag, value()),
             "--net-id" => args.net_id = parse(&flag, value()),
             "--bucketed" if inline.is_none() => args.bucketed = true,
@@ -260,6 +264,23 @@ where
     I: SparseInputType<RequiredDataType = ChessBoard>,
     O: OutputBuckets<ChessBoard>,
 {
+    if let Some(path) = &args.checkpoint {
+        // All three files use the same named-tensor layout. Bullet would
+        // silently leave any missing trailing tensors at their initial values.
+        let mut layout = Vec::new();
+        trainer.optimiser.cpu_weights().unwrap().write_into(&mut layout).unwrap();
+        let state = Path::new(path).join("optimiser_state");
+        for name in ["weights.bin", "momentum.bin", "velocity.bin"] {
+            let file = state.join(name);
+            let info = fs::metadata(&file).unwrap_or_else(|e| fail(&format!("{}: {e}", file.display())));
+            if !info.is_file() || info.len() != layout.len() as u64 {
+                fail(&format!("{} is incomplete or does not match this network", file.display()));
+            }
+        }
+        trainer.load_from_checkpoint(path);
+        println!("Loaded weights and AdamW state from {path}");
+    }
+
     let steps = TrainingSteps {
         batch_size: args.batch_size,
         batches_per_superbatch: args.batches_per_superbatch,
