@@ -41,18 +41,23 @@ bullet-utils convert --from text --input data/aetherz-train.txt --output data/ae
 
 ## Training
 
-`tools/nnue/trainer/` is a small Rust crate: [Bullet](https://github.com/jw1912/bullet)'s
-`examples/simple.rs` with a configurable hidden size and command-line
-options. It depends on Bullet at a pinned commit. The engine's network
-architecture is fixed at compile time (`src/engine/nnue/network.hpp`) and the
-trainer matches it:
+`tools/nnue/trainer/` uses a pinned commit of [Bullet](https://github.com/jw1912/bullet).
+The engine accepts two network layouts at the same compiled width.
 
-- inputs `Chess768`, `(768 -> N)x2 -> 1`, SCReLU, side to move first
-- `N` is `--hidden-size` (default 256). The engine takes it from its built-in
-  network, or from `-DAETHERZ_NNUE_HIDDEN=N` when built without one
-  (`-DAETHERZ_EVALFILE=`); it cannot load networks of another size.
-- `QA = 255`, `QB = 64`, `SCALE = 400`
-- save format `l0w`, `l0b` quantised by QA, `l1w` by QB, `l1b` by QA * QB
+- The plain trainer uses `Chess768` inputs and a single output.
+- `--bucketed` uses `ChessBucketsMirrored`. Each side sees its own king
+  on files a–d after reflecting the board if needed. There are five groups
+  for the king's location in that view — a1/b1, c1, d1, rank 2, and ranks
+  3–8. The trainer learns both shared and group-specific piece-square
+  weights and adds them together before quantisation. The engine updates
+  only the affected perspective from scratch when a king changes groups
+  or crosses the d/e boundary.
+- The bucketed trainer learns eight outputs. The engine evaluates just one
+  per position, selected by `(piece_count - 2) / 4` with integer division.
+- Both layouts use SCReLU, side to move first, `QA = 255`, `QB = 64` and
+  `SCALE = 400`. Set the width with `--hidden-size` (default 256). The
+  engine derives it from the built-in network, or uses `-DAETHERZ_NNUE_HIDDEN=N`
+  when built without one (`-DAETHERZ_EVALFILE=`).
 
 Bullet needs a GPU backend. The crate enables `cuda` by default; use
 `--no-default-features --features rocm` (or `metal` on a Mac) otherwise.
@@ -69,6 +74,31 @@ Without arguments other than the data the defaults are those of `simple`:
 40 superbatches of 6104 batches of 16384 positions, AdamW, LR 0.001 dropping
 10x every 18 superbatches, WDL 0.75, a checkpoint every 10 superbatches and
 at the end. `--final-lr` switches to cosine decay to that LR.
+
+### Continuing a run
+
+`--checkpoint` loads the full-precision weights and AdamW state from a
+checkpoint directory. Keep the same width and layout. To continue from
+superbatch 20, repeat the original command with the same data, batch sizes,
+schedule and final superbatch, adding the following options.
+
+```sh
+--checkpoint checkpoints/aetherz-20 --start-superbatch 21
+```
+
+`--start-superbatch` alone only changes the schedule and data offset.
+For fine-tuning, use a fresh net ID, start at superbatch 1 and choose a
+lower learning rate. For example, starting from a bucketed checkpoint
+and a shuffled file of 100M recent positions, this runs about four passes.
+
+```sh
+cargo run --release -- recent.bf --bucketed --checkpoint checkpoints/k5-40 \
+    --net-id k5ft --superbatches 16 --batches-per-superbatch 1552 --threads 8 \
+    --start-lr 0.0002 --final-lr 0.000004 --wdl 0.15 --save-rate 8
+```
+
+Keep the entire checkpoint directory for future training. The engine
+only needs `quantised.bin`.
 
 ## Full pipeline (WSL2 + RTX 5080)
 
@@ -121,23 +151,55 @@ superbatches.
 |---|---|---|---|
 | `networks/aetherz-v1-w30.bin` | 39.1M positions, 430k classical self-play games at 5000 nodes (seed 1) | 40 superbatches x 610 batches x 16384, WDL 0.3, cosine LR 0.001 -> 8.1e-6 | +330 Elo [255, 443] vs classical, 100 games at 8+0.08 (WDL 0.75: +118) |
 | `networks/aetherz-v2c2-w30.bin` | 70.9M positions: the v1 data plus 31.8M from 340k games played by v1-w30 at 5000 nodes (seed 2) | 40 x 1106 x 16384, WDL 0.3, cosine LR 0.001 -> 8.1e-6 | +100 Elo [63, 139] vs v1-w30, SPRT [0, 10] passed after 232 games at 8+0.08 (WDL 0.5: +66) |
+| `networks/aetherz-v4-k5.bin` | 204,391,756 positions from the first six shuffled self-play batches | Five mirrored king buckets, eight material outputs, 40 × 3119 × 16384, WDL 0.20, cosine LR 0.001 → 8.1e-6 | +38 Elo [17, 59] vs v3c5, SPRT [0, 10] passed after 688 games at 2+0.02 |
+| `networks/aetherz-v4-k5ft.bin` | K5 fine-tuned on batches 04–06 | 16 × 1552 × 16384, WDL 0.15, cosine LR 0.0002 → 4e-6 | +24 Elo [8, 40] vs K5, SPRT [0, 10] passed after 1,106 games at 2+0.02 |
+
+Reproduce the base K5 training schedule using the six-batch interleave.
+
+```sh
+tools/nnue/trainer/target/release/aetherz-trainer ~/nnue-data/train-6.bf \
+    --bucketed --hidden-size 256 --net-id k5 --output-dir checkpoints \
+    --superbatches 40 --batches-per-superbatch 3119 --batch-size 16384 \
+    --wdl 0.20 --start-lr 0.001 --final-lr 0.0000081 --save-rate 10 --threads 8
+```
+
+The v3c5 opponent is available on the `nnue/net-v3c5-file` branch.
+Both engines used the same executable with different `EvalFile` settings,
+one thread each, 5 ms move overhead and no tablebases. The runner used
+seed 212603, 600 opening pairs and concurrency 18. The first 344 completed
+pairs gave K5 288 wins, 213 losses and 187 draws.
+
+For K5ft, interleave the shuffled fourth, fifth and sixth batches into
+`recent.bf` (101,735,932 positions) and run the fine-tuning command above
+with the paths adjusted to the K5 checkpoint and data. This continues
+training for another 406,847,488 samples.
+
+K5ft played K5 under the same clock and engine options. At the initial
+500-pair limit (seed 212606), the log-likelihood ratio was 2.30. The test
+continued on fresh openings (seed 212608), keeping all previous results
+and the same thresholds. It crossed 2.94 at pair 553 with 392 wins,
+316 losses and 398 draws. The remaining 447 pairs of the fixed extension
+were outside the decision and scored 314 wins, 272 losses and 308 draws
+for K5ft. These are engine self-play estimates.
 
 ## Using a network
 
-Each checkpoint contains `quantised.bin`: the raw little-endian int16
-weights with no header, padded to a multiple of 64 bytes. Load it as is:
+Each checkpoint's `quantised.bin` holds little-endian int16 weights padded
+to a multiple of 64 bytes. Plain files have no header. The eight ASCII
+bytes `AZNNUE01` mark the bucketed layout. In order, the tensors are
+`l0w` and `l0b` (scaled by QA), `l1w` (scaled by QB, each output's weights
+contiguous), then `l1b` (scaled by QA × QB). Load either file directly.
 
 ```text
 setoption name EvalFile value checkpoints/simple-40/quantised.bin
 ```
 
-The engine is built with a network inside the executable: by default
-`networks/aetherz-v2c2-w30.bin`, or the one given with
-`-DAETHERZ_EVALFILE=path/to/quantised.bin` (empty for none). It loads it at
-start-up (`EvalFile` defaults to `<embedded>`, and `bench` uses it, so the
-bench node count differs from builds without a network); setting `EvalFile`
-to a file still replaces it, and `setoption name EvalFile value <embedded>`
-switches back.
+New builds embed `networks/aetherz-v4-k5ft.bin` by default. Configure
+with `-DAETHERZ_EVALFILE=path/to/quantised.bin` to embed another network,
+or leave the value empty to build without one. The engine and `bench`
+use the embedded network at startup. Set `EvalFile` to another file to
+replace it in a UCI session. Use `setoption name EvalFile value <embedded>`
+to switch back.
 
 The engine answers `info string loaded NNUE <path>`, or
 `info string failed to load NNUE: <reason>` if the file does not have the

@@ -15,10 +15,10 @@ option(AETHERZ_NATIVE "Optimize for the host CPU" ON)
 option(AETHERZ_LTO "Enable link-time optimization" ON)
 # The network the engine plays with unless EvalFile says otherwise. Configure
 # with -DAETHERZ_EVALFILE= for an engine that uses the classical evaluation.
-set(AETHERZ_EVALFILE "${CMAKE_CURRENT_SOURCE_DIR}/networks/aetherz-v2c2-w30.bin" CACHE FILEPATH
+set(AETHERZ_EVALFILE "${CMAKE_CURRENT_SOURCE_DIR}/networks/aetherz-v4-k5ft.bin" CACHE FILEPATH
     "Bullet quantised.bin to build into the engine as its default network")
-# The engine loads (768 -> N)x2 -> 1 networks of one hidden size N, fixed at
-# compile time. Empty: the size of the built-in network, or 256 without one.
+# Plain and bucketed networks share a hidden width fixed at compile time.
+# An empty value selects the built-in network's width, or 256 without one.
 set(AETHERZ_NNUE_HIDDEN "" CACHE STRING "NNUE hidden layer size (empty: from AETHERZ_EVALFILE)")
 
 if(AETHERZ_LTO)
@@ -87,10 +87,15 @@ if(AETHERZ_EVALFILE)
         OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/embedded_network.inc"
         CONTENT "${aetherz_network_bytes}\n")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${AETHERZ_EVALFILE}")
-    # A network file holds hidden * (768 + 3) + 1 int16 values, padded by
-    # Bullet to a multiple of 64 bytes.
     file(SIZE "${AETHERZ_EVALFILE}" aetherz_network_size)
-    math(EXPR aetherz_network_hidden "(${aetherz_network_size} / 2 - 1) / 771")
+    # Bullet pads the network to a multiple of 64 bytes. AZNNUE01 has
+    # five sets of inputs, eight outputs and an eight-byte header.
+    file(READ "${AETHERZ_EVALFILE}" aetherz_header LIMIT 8 HEX)
+    if(aetherz_header STREQUAL "415a4e4e55453031")
+        math(EXPR aetherz_network_hidden "((${aetherz_network_size} - 8) / 2 - 8) / (5 * 768 + 1 + 16)")
+    else()
+        math(EXPR aetherz_network_hidden "(${aetherz_network_size} / 2 - 1) / 771")
+    endif()
     if(AETHERZ_NNUE_HIDDEN STREQUAL "")
         set(aetherz_nnue_hidden ${aetherz_network_hidden})
     elseif(NOT AETHERZ_NNUE_HIDDEN EQUAL aetherz_network_hidden)
@@ -176,4 +181,14 @@ if(BUILD_TESTING)
     target_link_libraries(aetherz_tests PRIVATE aetherz_engine)
 
     add_test(NAME aetherz_tests COMMAND aetherz_tests)
+
+    if(TARGET aetherz_match)
+        add_test(NAME match_rejects_bad_network COMMAND aetherz_match
+            --engine1 $<TARGET_FILE:aetherz> --engine2 $<TARGET_FILE:aetherz>
+            --option1 EvalFile=missing-network.bin --pairs 1 --tc 0.1+0.001)
+        set_tests_properties(match_rejects_bad_network PROPERTIES
+            PASS_REGULAR_EXPRESSION "failed to load NNUE"
+            FAIL_REGULAR_EXPRESSION "final: games"
+            TIMEOUT 15)
+    endif()
 endif()

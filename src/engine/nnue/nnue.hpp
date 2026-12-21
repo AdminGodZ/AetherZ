@@ -26,7 +26,8 @@ public:
     void share_network(const NnueEvaluator& other);
 
     void refresh(const Board& board);
-    void push(const DirtyMove& dirty);
+    // The board after the move is needed if the king changes its view.
+    void push(const Board& board, const DirtyMove& dirty);
     void pop();
 
     [[nodiscard]] bool loaded() const { return network_ != nullptr; }
@@ -40,8 +41,8 @@ private:
     using AccumulatorPair = std::array<Accumulator, 2>;
     using AccumulatorStack = std::array<AccumulatorPair, accumulator_stack_size>;
 
-    void build(const Board& board, AccumulatorPair& accumulators) const;
-    [[nodiscard]] int evaluate(Color side_to_move, const AccumulatorPair& accumulators) const;
+    void build(const Board& board, Color perspective, Accumulator& accumulator) const;
+    [[nodiscard]] int evaluate(const Board& board, const AccumulatorPair& accumulators) const;
 
     std::shared_ptr<const Network> network_;
     std::string path_;

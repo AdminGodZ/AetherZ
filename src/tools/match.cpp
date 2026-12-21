@@ -255,6 +255,10 @@ private:
     {
         const auto deadline = Clock::now() + timeout;
         while (const auto line = read_line(deadline)) {
+            if (line->starts_with("info string failed to load NNUE:")) {
+                std::cerr << *line << '\n';
+                return false;
+            }
             if (*line == token) {
                 return true;
             }

@@ -350,7 +350,6 @@ private:
     void pop_position();
     void refresh_nnue(const Board& board);
     void push_nnue(const Board& board, const Board::UndoState& undo);
-    void push_nnue_null();
     void pop_nnue();
     [[nodiscard]] bool can_use_nnue() const;
     void clear_killers();

@@ -10,10 +10,12 @@ portable binary and `-DCMAKE_BUILD_TYPE=Debug` when debugging. Always measure
 and play with a Release build: a Debug build is many times slower.
 
 The engine evaluates positions with an NNUE network built into the
-executable, `networks/aetherz-v2c2-w30.bin` by default (see
+executable, `networks/aetherz-v4-k5ft.bin` by default (see
 [tools/nnue](../tools/nnue/README.md) for how networks are trained). Configure
 with `-DAETHERZ_EVALFILE=` for an engine that uses the classical evaluation,
-or point it at another network file.
+or point it at another network file. CMake caches this path. To switch an
+existing build directory to the current default, run
+`cmake -S . -B build -U AETHERZ_EVALFILE` and rebuild.
 
 ## Test
 
