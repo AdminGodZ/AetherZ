@@ -1,4 +1,4 @@
-//! Trainer for AetherZ's NNUE: bullet's `examples/simple.rs` with a
+//! Trainer for AetherZ's plain and king-bucketed NNUEs, with a
 //! configurable hidden size (256 by default) and command-line options.
 //!
 //! The architecture and quantisation must match `src/engine/nnue/network.hpp`:
@@ -10,14 +10,21 @@
 use std::{env, process};
 
 use bullet::{
-    game::inputs::Chess768,
-    nn::optimiser::AdamW,
+    game::{
+        formats::bulletformat::ChessBoard,
+        inputs::{Chess768, ChessBucketsMirrored, SparseInputType, get_num_buckets},
+        outputs::{MaterialCount, OutputBuckets},
+    },
+    nn::{
+        InitSettings, Shape,
+        optimiser::{AdamW, AdamWOptimiser, AdamWParams},
+    },
     trainer::{
         save::SavedFormat,
         schedule::{TrainingSchedule, TrainingSteps, lr, wdl},
         settings::LocalSettings,
     },
-    value::{ValueTrainerBuilder, loader},
+    value::{ValueTrainer, ValueTrainerBuilder, loader},
 };
 
 const SCALE: i32 = 400;
@@ -27,7 +34,7 @@ const QB: i16 = 64;
 const USAGE: &str = "\
 Usage: aetherz-trainer [OPTIONS] <DATA.bf>...
 
-Trains AetherZ's (768 -> N)x2 -> 1 network on BulletFormat data
+Trains AetherZ's NNUE network on BulletFormat data
 (convert `aetherz datagen` output with `bullet-utils convert`, then shuffle).
 
 Options (defaults are those of bullet's `simple` example):
@@ -36,6 +43,7 @@ Options (defaults are those of bullet's `simple` example):
   --net-id <ID>                  Network name; checkpoints are <ID>-<N>  [simple]
   --hidden-size <N>              Hidden layer size; the engine must be
                                  built for it (CMake AETHERZ_NNUE_HIDDEN) [256]
+  --bucketed                     Use mirrored king inputs and 8 material outputs
   --superbatches <N>             Last superbatch                         [40]
   --start-superbatch <N>         First superbatch                        [1]
   --start-lr <LR>                Initial learning rate                   [0.001]
@@ -56,6 +64,7 @@ struct Args {
     output_dir: String,
     net_id: String,
     hidden_size: usize,
+    bucketed: bool,
     superbatches: usize,
     start_superbatch: usize,
     start_lr: f32,
@@ -84,6 +93,7 @@ fn parse_args() -> Args {
         output_dir: "checkpoints".to_string(),
         net_id: "simple".to_string(),
         hidden_size: 256,
+        bucketed: false,
         superbatches: 40,
         start_superbatch: 1,
         start_lr: 0.001,
@@ -112,6 +122,7 @@ fn parse_args() -> Args {
             "--data" => args.data.push(parse(&flag, value())),
             "--output-dir" => args.output_dir = parse(&flag, value()),
             "--net-id" => args.net_id = parse(&flag, value()),
+            "--bucketed" if inline.is_none() => args.bucketed = true,
             "--hidden-size" => args.hidden_size = parse(&flag, value()),
             "--superbatches" => args.superbatches = parse(&flag, value()),
             "--start-superbatch" => args.start_superbatch = parse(&flag, value()),
@@ -148,9 +159,13 @@ fn parse_args() -> Args {
 
 fn main() {
     let args = parse_args();
-    let hidden_size = args.hidden_size;
+    if args.bucketed {
+        train(&args, bucketed_network(args.hidden_size));
+        return;
+    }
 
-    let mut trainer = ValueTrainerBuilder::default()
+    let hidden_size = args.hidden_size;
+    let trainer = ValueTrainerBuilder::default()
         // makes `ntm_inputs` available below
         .dual_perspective()
         // the default AdamW params include clipping to range [-1.98, 1.98]
@@ -175,6 +190,76 @@ fn main() {
             l1.forward(stm_hidden.concat(ntm_hidden))
         });
 
+    train(&args, trainer);
+}
+
+// Index by rank relative to our own king's home rank, then by file after
+// reflecting files e-h to d-a. Keep in sync with features.hpp.
+#[rustfmt::skip]
+const KING_LAYOUT: [usize; 32] = [
+    0, 0, 1, 2,
+    3, 3, 3, 3,
+    4, 4, 4, 4,
+    4, 4, 4, 4,
+    4, 4, 4, 4,
+    4, 4, 4, 4,
+    4, 4, 4, 4,
+    4, 4, 4, 4,
+];
+const KING_BUCKETS: usize = get_num_buckets(&KING_LAYOUT);
+const OUTPUTS: usize = 8;
+
+fn bucketed_network(
+    hidden: usize,
+) -> ValueTrainer<AdamWOptimiser, ChessBucketsMirrored, MaterialCount<OUTPUTS>> {
+    let mut trainer = ValueTrainerBuilder::default()
+        .dual_perspective()
+        .optimiser(AdamW)
+        .inputs(ChessBucketsMirrored::new(KING_LAYOUT))
+        .output_buckets(MaterialCount::<OUTPUTS>)
+        .save_format(&[
+            SavedFormat::custom(*b"AZNNUE01"),
+            // Fold the shared piece-square weights into each bucket before
+            // quantising. The engine only needs one lookup per piece.
+            SavedFormat::id("l0w")
+                .transform(|store, mut weights| {
+                    let shared = store.get("shared").values.f32();
+                    for bucket in weights.chunks_exact_mut(shared.len()) {
+                        for (weight, common) in bucket.iter_mut().zip(shared) {
+                            *weight += common;
+                        }
+                    }
+                    weights
+                })
+                .round()
+                .quantise::<i16>(QA),
+            SavedFormat::id("l0b").round().quantise::<i16>(QA),
+            SavedFormat::id("l1w").transpose().round().quantise::<i16>(QB),
+            SavedFormat::id("l1b").round().quantise::<i16>(QA * QB),
+        ])
+        .loss_fn(|output, target| output.sigmoid().squared_error(target))
+        .build(|builder, stm, ntm, material| {
+            let shared = builder.new_weights("shared", Shape::new(hidden, 768), InitSettings::Zeroed);
+            let mut l0 = builder.new_affine("l0", 768 * KING_BUCKETS, hidden);
+            l0.weights = l0.weights + shared.repeat(KING_BUCKETS);
+            let l1 = builder.new_affine("l1", 2 * hidden, OUTPUTS);
+            let inputs = l0.forward(stm).screlu().concat(l0.forward(ntm).screlu());
+            l1.forward(inputs).select(material)
+        });
+
+    // The sum of the two input matrices must stay within the original clip.
+    for name in ["l0w", "shared"] {
+        let clip = AdamWParams { max_weight: 0.99, min_weight: -0.99, ..Default::default() };
+        trainer.optimiser.set_params_for_weight(name, clip);
+    }
+    trainer
+}
+
+fn train<I, O>(args: &Args, mut trainer: ValueTrainer<AdamWOptimiser, I, O>)
+where
+    I: SparseInputType<RequiredDataType = ChessBoard>,
+    O: OutputBuckets<ChessBoard>,
+{
     let steps = TrainingSteps {
         batch_size: args.batch_size,
         batches_per_superbatch: args.batches_per_superbatch,
