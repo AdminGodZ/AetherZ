@@ -41,18 +41,23 @@ bullet-utils convert --from text --input data/aetherz-train.txt --output data/ae
 
 ## Training
 
-`tools/nnue/trainer/` is a small Rust crate: [Bullet](https://github.com/jw1912/bullet)'s
-`examples/simple.rs` with a configurable hidden size and command-line
-options. It depends on Bullet at a pinned commit. The engine's network
-architecture is fixed at compile time (`src/engine/nnue/network.hpp`) and the
-trainer matches it:
+`tools/nnue/trainer/` uses a pinned commit of [Bullet](https://github.com/jw1912/bullet).
+The engine accepts two network layouts at the same compiled width.
 
-- inputs `Chess768`, `(768 -> N)x2 -> 1`, SCReLU, side to move first
-- `N` is `--hidden-size` (default 256). The engine takes it from its built-in
-  network, or from `-DAETHERZ_NNUE_HIDDEN=N` when built without one
-  (`-DAETHERZ_EVALFILE=`); it cannot load networks of another size.
-- `QA = 255`, `QB = 64`, `SCALE = 400`
-- save format `l0w`, `l0b` quantised by QA, `l1w` by QB, `l1b` by QA * QB
+- The plain trainer uses `Chess768` inputs and a single output.
+- `--bucketed` uses `ChessBucketsMirrored`. Each side sees its own king
+  on files a–d after reflecting the board if needed. There are five groups
+  for the king's location in that view — a1/b1, c1, d1, rank 2, and ranks
+  3–8. The trainer learns both shared and group-specific piece-square
+  weights and adds them together before quantisation. The engine updates
+  only the affected perspective from scratch when a king changes groups
+  or crosses the d/e boundary.
+- The bucketed trainer learns eight outputs. The engine evaluates just one
+  per position, selected by `(piece_count - 2) / 4` with integer division.
+- Both layouts use SCReLU, side to move first, `QA = 255`, `QB = 64` and
+  `SCALE = 400`. Set the width with `--hidden-size` (default 256). The
+  engine derives it from the built-in network, or uses `-DAETHERZ_NNUE_HIDDEN=N`
+  when built without one (`-DAETHERZ_EVALFILE=`).
 
 Bullet needs a GPU backend. The crate enables `cuda` by default; use
 `--no-default-features --features rocm` (or `metal` on a Mac) otherwise.
@@ -69,6 +74,31 @@ Without arguments other than the data the defaults are those of `simple`:
 40 superbatches of 6104 batches of 16384 positions, AdamW, LR 0.001 dropping
 10x every 18 superbatches, WDL 0.75, a checkpoint every 10 superbatches and
 at the end. `--final-lr` switches to cosine decay to that LR.
+
+### Continuing a run
+
+`--checkpoint` loads the full-precision weights and AdamW state from a
+checkpoint directory. Keep the same width and layout. To continue from
+superbatch 20, repeat the original command with the same data, batch sizes,
+schedule and final superbatch, adding the following options.
+
+```sh
+--checkpoint checkpoints/aetherz-20 --start-superbatch 21
+```
+
+`--start-superbatch` alone only changes the schedule and data offset.
+For fine-tuning, use a fresh net ID, start at superbatch 1 and choose a
+lower learning rate. For example, starting from a bucketed checkpoint
+and a shuffled file of 100M recent positions, this runs about four passes.
+
+```sh
+cargo run --release -- recent.bf --bucketed --checkpoint checkpoints/k5-40 \
+    --net-id k5ft --superbatches 16 --batches-per-superbatch 1552 \
+    --start-lr 0.0002 --final-lr 0.000004 --wdl 0.15 --save-rate 8
+```
+
+Keep the entire checkpoint directory for future training. The engine
+only needs `quantised.bin`.
 
 ## Full pipeline (WSL2 + RTX 5080)
 
@@ -124,8 +154,11 @@ superbatches.
 
 ## Using a network
 
-Each checkpoint contains `quantised.bin`: the raw little-endian int16
-weights with no header, padded to a multiple of 64 bytes. Load it as is:
+Each checkpoint's `quantised.bin` holds little-endian int16 weights padded
+to a multiple of 64 bytes. Plain files have no header. The eight ASCII
+bytes `AZNNUE01` mark the bucketed layout. In order, the tensors are
+`l0w` and `l0b` (scaled by QA), `l1w` (scaled by QB, each output's weights
+contiguous), then `l1b` (scaled by QA × QB). Load either file directly.
 
 ```text
 setoption name EvalFile value checkpoints/simple-40/quantised.bin

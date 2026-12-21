@@ -329,3 +329,25 @@ where
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bucketed_features_match_engine_fixture() {
+        // Same white queen as test_bucketed_nnue in tests/engine_tests.cpp.
+        let inputs = ChessBucketsMirrored::new(KING_LAYOUT);
+        let material = MaterialCount::<OUTPUTS>;
+        let start: ChessBoard =
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1 | 0 | 0.5".parse().unwrap();
+        let mut features = Vec::new();
+        inputs.map_features(&start, |stm, ntm| features.push((stm, ntm)));
+        assert_eq!(inputs.num_inputs(), 5 * 768);
+        assert!(features.contains(&(2 * 768 + 4 * 64 + 4, 2 * 768 + 384 + 4 * 64 + 60)));
+        assert_eq!(material.bucket(&start), 7);
+
+        let ending: ChessBoard = "4k3/8/8/8/8/8/8/3QK3 w - - 0 1 | 0 | 0.5".parse().unwrap();
+        assert_eq!(material.bucket(&ending), 0);
+    }
+}
