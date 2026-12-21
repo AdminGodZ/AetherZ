@@ -181,4 +181,14 @@ if(BUILD_TESTING)
     target_link_libraries(aetherz_tests PRIVATE aetherz_engine)
 
     add_test(NAME aetherz_tests COMMAND aetherz_tests)
+
+    if(TARGET aetherz_match)
+        add_test(NAME match_rejects_bad_network COMMAND aetherz_match
+            --engine1 $<TARGET_FILE:aetherz> --engine2 $<TARGET_FILE:aetherz>
+            --option1 EvalFile=missing-network.bin --pairs 1 --tc 0.1+0.001)
+        set_tests_properties(match_rejects_bad_network PROPERTIES
+            PASS_REGULAR_EXPRESSION "failed to load NNUE"
+            FAIL_REGULAR_EXPRESSION "final: games"
+            TIMEOUT 15)
+    endif()
 endif()

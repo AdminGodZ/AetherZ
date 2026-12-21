@@ -136,9 +136,18 @@ std::unique_ptr<Network> parse_network(std::span<const unsigned char> bytes, std
         && std::ranges::equal(bytes.first(bucketed_header.size()), bucketed_header);
     const auto expected = bucketed ? bucketed_file_size : network_file_size;
     if (bytes.size() < expected || bytes.size() - expected > max_file_padding) {
-        assign_error(error, std::string{name} + " is " + std::to_string(bytes.size()) + " bytes, but "
+        std::string message = std::string{name} + " is " + std::to_string(bytes.size()) + " bytes, but "
             + (bucketed ? "AZNNUE01" : "Chess768") + " with " + std::to_string(hidden_size)
-            + " hidden neurons needs " + std::to_string(expected) + " bytes plus at most 63 bytes of padding");
+            + " hidden neurons needs " + std::to_string(expected) + " bytes plus at most 63 bytes of padding";
+        const std::size_t fixed = bucketed ? bucketed_header.size() + 2 * output_buckets : 2;
+        const std::size_t stride = (expected - fixed) / hidden_size;
+        if (bytes.size() > fixed) {
+            const std::size_t width = (bytes.size() - fixed) / stride;
+            if (width > 0 && width % 16 == 0 && (bytes.size() - fixed) % stride <= max_file_padding) {
+                message += ". This file looks like a network with " + std::to_string(width) + " hidden neurons";
+            }
+        }
+        assign_error(error, std::move(message));
         return nullptr;
     }
     return decode(bytes, bucketed);
